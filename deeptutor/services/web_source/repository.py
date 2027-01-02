@@ -325,7 +325,7 @@ class SQLiteWebSourceSyncRepository:
                     connection.execute("COMMIT")
                     return None
                 current = WebSourceSyncJob.from_row(row)
-                runnable = current.state in {"pending", "interrupted", "cancelled", "error"}
+                runnable = current.state in {"pending", "interrupted", "error"}
                 lease_expired = (
                     current.state == "running"
                     and current.lease_until_ms is not None
@@ -469,13 +469,11 @@ class SQLiteWebSourceSyncRepository:
                 if state not in {"pending", "running", "interrupted", "error"}:
                     connection.execute("COMMIT")
                     return False
-                cancel_requested = 1 if state == "running" else 0
-                if state == "pending":
+                if state == "running":
                     connection.execute(
                         """
                         UPDATE web_source_sync_jobs
-                           SET state='cancelled', cancel_requested=0, runner_id='',
-                               lease_until_ms=NULL, updated_at_ms=?
+                           SET cancel_requested=1, updated_at_ms=?
                          WHERE owner_id=? AND kb_name=? AND source_id=?
                         """,
                         (now, *job_key),
@@ -484,10 +482,11 @@ class SQLiteWebSourceSyncRepository:
                     connection.execute(
                         """
                         UPDATE web_source_sync_jobs
-                           SET cancel_requested=?, updated_at_ms=?
+                           SET state='cancelled', cancel_requested=0, runner_id='',
+                               lease_until_ms=NULL, updated_at_ms=?
                          WHERE owner_id=? AND kb_name=? AND source_id=?
                         """,
-                        (cancel_requested, now, *job_key),
+                        (now, *job_key),
                     )
                 connection.execute("COMMIT")
                 return True

@@ -178,3 +178,34 @@ def test_web_source_pairings_api(client) -> None:
     del_res = test_client.delete(f"/api/knowledge-bases/kb/web-source/{source_id}")
     assert del_res.status_code == 200
     assert scheduler_module._scheduler.repo.list_pairings("local-admin", "kb", source_id) == []
+
+
+@pytest.mark.parametrize("initial_state", ["error", "interrupted"])
+def test_cancel_api_transitions_error_and_interrupted_jobs(client, initial_state: str) -> None:
+    test_client, manager = client
+    source = manager.add_web_source("kb", "https://example.com/docs/")
+    source_id = source["id"]
+    repo = scheduler_module._scheduler.repo
+    key = ("local-admin", "kb", source_id)
+
+    job = repo.ensure_source(key)
+    claimed = repo.claim(job, runner_id="runner-a", lease_until_ms=repo._now_ms() + 60_000)
+    assert claimed is not None
+    if initial_state == "error":
+        repo.mark_failure(claimed, error="sync failed", next_run_at_ms=0)
+    else:
+        repo.mark_interrupted(claimed)
+
+    cancel_res = test_client.post(f"/api/knowledge-bases/kb/web-source/{source_id}/cancel")
+    assert cancel_res.status_code == 200
+
+    jobs_res = test_client.get("/api/knowledge-bases/kb/web-source-sync")
+    assert jobs_res.status_code == 200
+    jobs = [item for item in jobs_res.json() if item["source_id"] == source_id]
+    assert len(jobs) == 1
+    assert jobs[0]["state"] == "cancelled"
+    assert jobs[0]["cancel_requested"] is False
+    assert repo.due_jobs() == []
+
+    second_cancel = test_client.post(f"/api/knowledge-bases/kb/web-source/{source_id}/cancel")
+    assert second_cancel.status_code == 409

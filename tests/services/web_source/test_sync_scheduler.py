@@ -69,6 +69,82 @@ def test_repository_cancel_and_retry(tmp_path: Path) -> None:
     assert retried is not None and retried.state == "pending"
 
 
+@pytest.mark.parametrize("initial_state", ["error", "interrupted"])
+def test_repository_request_cancel_transitions_error_and_interrupted_to_cancelled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    initial_state: str,
+) -> None:
+    repository = SQLiteWebSourceSyncRepository(tmp_path / "jobs.sqlite")
+    now = [10_000]
+    monkeypatch.setattr(repository, "_now_ms", lambda: now[0])
+    key = ("local-admin", "kb", f"src-{initial_state}")
+    repository.reconcile_sources({key})
+
+    job = repository.get(key)
+    assert job is not None
+    claimed = repository.claim(job, runner_id="runner-a", lease_until_ms=20_000)
+    assert claimed is not None
+
+    if initial_state == "error":
+        repository.mark_failure(claimed, error="upstream 503", next_run_at_ms=10_000)
+        expected_error = "upstream 503"
+    else:
+        repository.mark_interrupted(claimed)
+        expected_error = "Synchronization was interrupted"
+
+    due_before = repository.due_jobs(now_ms=10_000)
+    assert [repository.key(item) for item in due_before] == [key]
+    stale_snapshot = due_before[0]
+    assert stale_snapshot.state == initial_state
+
+    assert repository.request_cancel(key) is True
+
+    cancelled = repository.get(key)
+    assert cancelled is not None
+    assert cancelled.state == "cancelled"
+    assert cancelled.cancel_requested is False
+    assert cancelled.runner_id == ""
+    assert cancelled.lease_until_ms is None
+    assert cancelled.error == expected_error
+
+    assert repository.due_jobs(now_ms=10_000) == []
+    assert repository.claim(stale_snapshot, runner_id="runner-late", lease_until_ms=20_000) is None
+    assert repository.get(key).state == "cancelled"  # type: ignore[union-attr]
+    assert repository.request_cancel(key) is False
+
+    retried = repository.retry(key)
+    assert retried is not None
+    assert retried.state == "pending"
+    assert retried.attempt == 0
+    assert retried.error is None
+
+
+def test_repository_request_cancel_running_keeps_running_and_sets_flag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = SQLiteWebSourceSyncRepository(tmp_path / "jobs.sqlite")
+    monkeypatch.setattr(repository, "_now_ms", lambda: 10_000)
+    key = ("local-admin", "kb", "src-running")
+    repository.reconcile_sources({key})
+
+    claimed = repository.claim(
+        repository.get(key),  # type: ignore[arg-type]
+        runner_id="runner-a",
+        lease_until_ms=20_000,
+    )
+    assert claimed is not None
+
+    assert repository.request_cancel(key) is True
+    running = repository.get(key)
+    assert running is not None
+    assert running.state == "running"
+    assert running.cancel_requested is True
+    assert running.runner_id == "runner-a"
+    assert running.lease_until_ms == 20_000
+
+
 @pytest.mark.asyncio
 async def test_scheduler_marks_success_and_schedules_next_run(tmp_path: Path) -> None:
     manager = KnowledgeBaseManager(base_dir=str(tmp_path / "kbs"))
