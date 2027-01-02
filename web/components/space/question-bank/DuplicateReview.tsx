@@ -111,11 +111,13 @@ function Matches({
                       })
                     : t('Not graded')}
                 </span>
-                <span
-                  className={`block text-xs ${card.due ? 'font-medium text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}
-                >
-                  {t('Next review: {{date}}', { date: date(card.due_at) })}
-                </span>
+                {card.due_at !== null && (
+                  <span
+                    className={`block text-xs ${card.due ? 'font-medium text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}
+                  >
+                    {t('Next review: {{date}}', { date: date(card.due_at) })}
+                  </span>
+                )}
               </span>
             </label>
           )

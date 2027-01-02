@@ -205,7 +205,7 @@ export type DuplicateGroup = Pick<
     graded: number
     correct: number
     reviews: number
-    due_at: number
+    due_at: number | null
     due: boolean
   })[]
 }

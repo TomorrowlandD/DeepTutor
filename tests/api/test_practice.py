@@ -1755,6 +1755,68 @@ def test_similar_preview_bounds_scope_and_fails_closed(bank, monkeypatch):
     assert client.get(DUPLICATES + "/archived").json() == []
 
 
+def test_duplicate_preview_and_archive_handle_unreviewed_voided_entries(bank, monkeypatch):
+    from deeptutor.services.embedding.client import EmbeddingClient
+
+    store, repo, client = bank
+    unreviewed_voided = seed(store, question_id="voided-unreviewed", result="voided")
+    active_copy = seed(store, question_id="active-copy")
+    reviewed_voided = seed(store, question_id="voided-reviewed", result="voided")
+    repo.review(reviewed_voided["id"], "voided_review_0001", 0, "good", "B", now=1.0)
+    reviewed_state = repo.state(reviewed_voided["id"])
+
+    response = client.post(DUPLICATES + "/preview", json={})
+    assert response.status_code == 200
+    (group,) = response.json()
+    cards = {card["id"]: card for card in group["cards"]}
+    assert cards[unreviewed_voided["id"]]["due_at"] is None
+    assert cards[unreviewed_voided["id"]]["due"] is False
+    assert isinstance(cards[active_copy["id"]]["due_at"], float)
+    assert cards[reviewed_voided["id"]]["due_at"] == reviewed_state["due_at"]
+    assert cards[reviewed_voided["id"]]["due"] is True
+
+    archived = client.post(
+        DUPLICATES + "/archive",
+        json={"scope": {}, "entry_ids": [unreviewed_voided["id"]], "token": group["token"]},
+    )
+    assert archived.status_code == 200
+    assert archived.json() == {"archived": 1}
+
+    # Transition a graded card to voided so practice_review_state exists with review_count=0.
+    similar_voided = seed(store, question_id="sim-voided", question="Add two and two.")
+    with repo.connect() as conn:
+        conn.execute(
+            "UPDATE notebook_entries SET result='voided' WHERE id=?", (similar_voided["id"],)
+        )
+    similar_active = seed(store, question_id="sim-active", question="What is two plus two?")
+
+    async def embed(self, texts):
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(EmbeddingClient, "__init__", lambda self: None)
+    monkeypatch.setattr(EmbeddingClient, "embed", embed)
+
+    scope = {"search": "two"}
+    similar_response = client.post(DUPLICATES + "/preview?similar=true", json=scope)
+    assert similar_response.status_code == 200
+    (similar_group,) = similar_response.json()
+    similar_cards = {card["id"]: card for card in similar_group["cards"]}
+    assert similar_cards[similar_voided["id"]]["due_at"] is None
+    assert similar_cards[similar_voided["id"]]["due"] is False
+
+    similar_archived = client.post(
+        DUPLICATES + "/archive",
+        json={
+            "scope": scope,
+            "entry_ids": [similar_voided["id"]],
+            "keep_id": similar_active["id"],
+            "token": similar_group["token"],
+        },
+    )
+    assert similar_archived.status_code == 200
+    assert similar_archived.json() == {"archived": 1}
+
+
 @pytest.mark.parametrize(
     "mode",
     [

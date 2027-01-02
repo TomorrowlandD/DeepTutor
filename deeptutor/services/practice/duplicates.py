@@ -101,7 +101,7 @@ def _group(matches: list[_Match], *, similar: bool = False) -> dict:
                 "correct": correct + (row["review_correct"] or 0),
                 "reviews": row["review_count"] or 0,
                 "due_at": row["due_at"],
-                "due": row["due_at"] <= now,
+                "due": row["due_at"] is not None and row["due_at"] <= now,
             }
         )
     revisions = [(r["updated_at"], r["version"]) for _, r in matches]

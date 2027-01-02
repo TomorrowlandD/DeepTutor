@@ -114,3 +114,18 @@ it('only embeds on request and confirms the chosen card against its peer without
   expect(api.archiveDuplicates).toHaveBeenCalledWith(scope, 'snapshot', [2], 1)
   expect(api.previewSimilar).toHaveBeenCalledTimes(1)
 })
+
+it('omits the next review date for unscheduled voided cards', async () => {
+  vi.mocked(api.previewDuplicates).mockResolvedValueOnce([
+    {
+      ...group,
+      cards: [{ ...group.cards[0], due_at: null, due: false }, group.cards[1]],
+    },
+  ])
+  render(<DuplicateReview scope={scope} onChanged={onChanged} onClose={vi.fn()} />)
+  const [voided] = await screen.findAllByRole('checkbox')
+  expect(screen.getAllByText(/^Next review:/)).toHaveLength(1)
+  fireEvent.click(voided)
+  fireEvent.click(screen.getByRole('button', { name: 'Archive (1)' }))
+  expect(screen.getByRole('status')).toHaveTextContent('0 of 1 due now')
+})
